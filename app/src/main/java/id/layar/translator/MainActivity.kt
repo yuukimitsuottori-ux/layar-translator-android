@@ -34,12 +34,32 @@ class MainActivity : Activity() {
     private companion object {
         const val REQ_CAPTURE = 101
         const val REQ_NOTIF = 102
+
+        // id -> (label, base URL, model)
+        val GATEWAY_PRESETS: List<Triple<String, String, String>> = listOf(
+            Triple("custom", "", ""),
+            Triple("zrouter", "https://api.zrouter.dev/v1", "subq-savant-1.4:free"),
+            Triple("binzu-luna", "https://ai.binzu.us.ci/v1", "gpt-6-luna"),
+            Triple("binzu-ds", "https://ai.binzu.us.ci/v1", "deepseek-v4-1-flash-uncensored")
+        )
+        val GATEWAY_LABELS: List<Pair<String, String>> = listOf(
+            "custom" to "Kustom (isi sendiri)",
+            "zrouter" to "zrouter - subq-savant-1.4:free",
+            "binzu-luna" to "binzu - gpt-6-luna",
+            "binzu-ds" to "binzu - deepseek-v4-1-flash-uncensored"
+        )
     }
 
     private lateinit var prefs: Prefs
     private lateinit var content: LinearLayout
+    private lateinit var parent: LinearLayout
     private lateinit var startBtn: Button
-    private lateinit var keyMsg: TextView
+    private var claudeBox: LinearLayout? = null
+    private var oaiBox: LinearLayout? = null
+    private var claudeMsg: TextView? = null
+    private var oaiMsg: TextView? = null
+    private var oaiBaseField: EditText? = null
+    private var oaiModelField: EditText? = null
     private val main = Handler(Looper.getMainLooper())
     private val io = Executors.newSingleThreadExecutor()
 
@@ -57,9 +77,10 @@ class MainActivity : Activity() {
         content.setPadding(dp(18), dp(28), dp(18), dp(28))
         scroll.addView(content)
         setContentView(scroll)
+        parent = content
 
         title("Layar Translator AI")
-        note("Terjemahkan teks di layar apa pun (game, visual novel, komik, video) dengan Claude. Tombol melayang muncul di atas aplikasi lain.")
+        note("Terjemahkan teks di layar apa pun (game, visual novel, komik, video). Tombol melayang muncul di atas aplikasi lain.")
 
         startBtn = Button(this)
         startBtn.setTextColor(Color.WHITE)
@@ -72,37 +93,64 @@ class MainActivity : Activity() {
         content.addView(startBtn)
         note("Saat Android bertanya apa yang dibagikan, pilih \"Seluruh layar\" agar bisa membaca aplikasi lain.")
 
+        section("Penyedia terjemahan")
+        spinner(
+            listOf(
+                "claude" to "Claude - membaca gambar langsung (paling akurat)",
+                "openai" to "Kompatibel OpenAI - OCR di HP + model teks (bisa gratis)"
+            ),
+            prefs.provider
+        ) {
+            prefs.provider = it
+            updateProviderUi()
+        }
+
+        // ---- kotak Claude
+        claudeBox = newBox()
+        parent = claudeBox!!
         section("API key Claude")
         val key = field("sk-ant-...", prefs.apiKey, true) { prefs.apiKey = it }
-        val row = LinearLayout(this)
-        row.orientation = LinearLayout.HORIZONTAL
-        val show = smallButton("Lihat") {
-            val hidden = (key.inputType and InputType.TYPE_TEXT_VARIATION_PASSWORD) != 0
-            key.inputType = InputType.TYPE_CLASS_TEXT or
-                (if (hidden) InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD else InputType.TYPE_TEXT_VARIATION_PASSWORD)
-            key.setSelection(key.text.length)
-        }
-        val test = smallButton("Tes key") { testKey() }
-        row.addView(show)
-        row.addView(test)
-        content.addView(row)
-        keyMsg = TextView(this)
-        keyMsg.textSize = 12f
-        keyMsg.setTextColor(Color.parseColor("#9AA3B8"))
-        keyMsg.text = "Buat key di console.anthropic.com (perlu saldo kredit). Key hanya disimpan di HP ini dan dikirim ke api.anthropic.com."
-        content.addView(keyMsg)
-
-        section("Terjemahan")
+        addKeyButtons(key) { testKey(claudeMsg) }
+        claudeMsg = hintView("Buat key di console.anthropic.com (perlu saldo kredit). Key hanya disimpan di HP ini dan dikirim ke api.anthropic.com.")
         label("Model")
         spinner(MODELS, prefs.model) { prefs.model = it }
         label("Nama model kustom (jika memilih Kustom)")
         field("claude-...", prefs.customModel, false) { prefs.customModel = it }
+        label("Dari bahasa")
+        spinner(listOf("auto" to "Deteksi otomatis") + LANGS, prefs.sourceLang) { prefs.sourceLang = it }
+        parent = content
+
+        // ---- kotak OpenAI-compatible
+        oaiBox = newBox()
+        parent = oaiBox!!
+        section("Penyedia kompatibel OpenAI")
+        note("Teks di layar dibaca di HP (OCR, offline). Hanya teks hasil OCR yang dikirim ke penyedia, bukan gambar layarmu.")
+        label("Isi cepat")
+        spinner(GATEWAY_LABELS, "custom") { id ->
+            val p = GATEWAY_PRESETS.firstOrNull { it.first == id }
+            if (p != null && p.first != "custom") {
+                oaiBaseField?.setText(p.second)
+                oaiModelField?.setText(p.third)
+            }
+        }
+        label("Base URL (harus https)")
+        oaiBaseField = field("https://.../v1", prefs.oaiBase, false) { prefs.oaiBase = it }
+        label("API key")
+        val oKey = field("kunci dari penyedia", prefs.oaiKey, true) { prefs.oaiKey = it }
+        addKeyButtons(oKey) { testKey(oaiMsg) }
+        oaiMsg = hintView("Tes ini mengirim satu pesan pendek ke penyedia untuk memastikan Base URL, key, dan model benar.")
+        label("Nama model")
+        oaiModelField = field("nama model", prefs.oaiModel, false) { prefs.oaiModel = it }
+        label("Bahasa teks di layar (untuk OCR)")
+        spinner(OCR_SCRIPTS, prefs.ocrScript) { prefs.ocrScript = it }
+        note("Penyedia gratis pihak ketiga bisa berhenti atau berubah sewaktu-waktu, dan kamu tidak tahu siapa yang mengelola servernya. Jangan terjemahkan layar yang berisi data pribadi.")
+        parent = content
+
+        section("Terjemahan")
         label("Mode")
         spinner(PRESET_LIST, prefs.preset) { prefs.preset = it }
         label("Ke bahasa")
         spinner(LANGS, prefs.targetLang) { prefs.targetLang = it }
-        label("Dari bahasa")
-        spinner(listOf("auto" to "Deteksi otomatis") + LANGS, prefs.sourceLang) { prefs.sourceLang = it }
         label("Gaya bahasa")
         spinner(TONE_LIST, prefs.tone) { prefs.tone = it }
         label("Glosarium (satu baris: asli = terjemahan)")
@@ -110,7 +158,7 @@ class MainActivity : Activity() {
         label("Instruksi tambahan (opsional)")
         multiline("Contoh: tokoh utama bicara kasar", prefs.extra, 2) { prefs.extra = it }
         check("Ingat kalimat sebelumnya (nama dan nada konsisten)", prefs.historyContext) { prefs.historyContext = it }
-        check("Terjemahkan efek suara manga", prefs.translateSfx) { prefs.translateSfx = it }
+        check("Terjemahkan efek suara manga (hanya mode Claude)", prefs.translateSfx) { prefs.translateSfx = it }
 
         section("Tampilan")
         label("Cara menampilkan")
@@ -131,14 +179,21 @@ class MainActivity : Activity() {
         label("Batas panggilan per sesi Auto")
         number(prefs.maxAutoCalls) { prefs.maxAutoCalls = it }
         note("Auto hanya memanggil API saat teks berubah dan sudah selesai muncul. Batas di atas menghentikan Auto otomatis agar biaya tidak membengkak.")
-
         note("Mode overlay berkedip singkat saat Auto memeriksa layar. Mode panel tidak.")
+
+        updateProviderUi()
         refreshStartButton()
     }
 
     override fun onResume() {
         super.onResume()
         refreshStartButton()
+    }
+
+    private fun updateProviderUi() {
+        val openai = prefs.provider == "openai"
+        claudeBox?.visibility = if (openai) View.GONE else View.VISIBLE
+        oaiBox?.visibility = if (openai) View.VISIBLE else View.GONE
     }
 
     // ------------------------------------------------------------ mulai / berhenti
@@ -153,7 +208,12 @@ class MainActivity : Activity() {
             main.postDelayed({ refreshStartButton() }, 400)
             return
         }
-        if (prefs.apiKey.isEmpty()) {
+        if (prefs.provider == "openai") {
+            if (prefs.oaiBase.isEmpty() || prefs.oaiModel.isEmpty()) {
+                Toast.makeText(this, "Isi Base URL dan nama model penyedia dulu.", Toast.LENGTH_LONG).show()
+                return
+            }
+        } else if (prefs.apiKey.isEmpty()) {
             Toast.makeText(this, "Isi API key Claude dulu.", Toast.LENGTH_LONG).show()
             return
         }
@@ -203,9 +263,10 @@ class MainActivity : Activity() {
         }, 500)
     }
 
-    private fun testKey() {
-        keyMsg.setTextColor(Color.parseColor("#9AA3B8"))
-        keyMsg.text = "Menguji..."
+    private fun testKey(msgView: TextView?) {
+        val mv = msgView ?: return
+        mv.setTextColor(Color.parseColor("#9AA3B8"))
+        mv.text = "Menguji..."
         io.execute {
             val r = try {
                 Api.testKey(prefs)
@@ -214,11 +275,12 @@ class MainActivity : Activity() {
             }
             main.post {
                 if (r.ok) {
-                    keyMsg.setTextColor(Color.parseColor("#34D399"))
-                    keyMsg.text = "Berhasil. Key valid dan model " + Api.resolveModel(prefs) + " bisa dipakai."
+                    val model = if (prefs.provider == "openai") prefs.oaiModel else Api.resolveModel(prefs)
+                    mv.setTextColor(Color.parseColor("#34D399"))
+                    mv.text = "Berhasil. Koneksi dan model " + model + " bisa dipakai."
                 } else {
-                    keyMsg.setTextColor(Color.parseColor("#F87171"))
-                    keyMsg.text = r.error
+                    mv.setTextColor(Color.parseColor("#F87171"))
+                    mv.text = r.error
                 }
             }
         }
@@ -233,13 +295,20 @@ class MainActivity : Activity() {
         return g
     }
 
+    private fun newBox(): LinearLayout {
+        val b = LinearLayout(this)
+        b.orientation = LinearLayout.VERTICAL
+        content.addView(b)
+        return b
+    }
+
     private fun title(t: String) {
         val v = TextView(this)
         v.text = t
         v.textSize = 24f
         v.setTextColor(Color.WHITE)
         v.setTypeface(v.typeface, android.graphics.Typeface.BOLD)
-        content.addView(v)
+        parent.addView(v)
     }
 
     private fun note(t: String) {
@@ -248,7 +317,17 @@ class MainActivity : Activity() {
         v.textSize = 13f
         v.setTextColor(Color.parseColor("#9AA3B8"))
         v.setPadding(0, dp(6), 0, dp(2))
-        content.addView(v)
+        parent.addView(v)
+    }
+
+    private fun hintView(t: String): TextView {
+        val v = TextView(this)
+        v.text = t
+        v.textSize = 12f
+        v.setTextColor(Color.parseColor("#9AA3B8"))
+        v.setPadding(0, dp(4), 0, dp(2))
+        parent.addView(v)
+        return v
     }
 
     private fun section(t: String) {
@@ -258,7 +337,7 @@ class MainActivity : Activity() {
         v.setTextColor(Color.parseColor("#8B98FF"))
         v.setTypeface(v.typeface, android.graphics.Typeface.BOLD)
         v.setPadding(0, dp(26), 0, dp(4))
-        content.addView(v)
+        parent.addView(v)
     }
 
     private fun label(t: String) {
@@ -267,7 +346,7 @@ class MainActivity : Activity() {
         v.textSize = 13f
         v.setTextColor(Color.WHITE)
         v.setPadding(0, dp(12), 0, dp(2))
-        content.addView(v)
+        parent.addView(v)
     }
 
     private fun watch(e: EditText, onChange: (String) -> Unit) {
@@ -290,8 +369,23 @@ class MainActivity : Activity() {
         e.inputType = InputType.TYPE_CLASS_TEXT or
             (if (secret) InputType.TYPE_TEXT_VARIATION_PASSWORD else InputType.TYPE_TEXT_VARIATION_NORMAL)
         watch(e, onChange)
-        content.addView(e)
+        parent.addView(e)
         return e
+    }
+
+    private fun addKeyButtons(key: EditText, onTest: () -> Unit) {
+        val row = LinearLayout(this)
+        row.orientation = LinearLayout.HORIZONTAL
+        val show = smallButton("Lihat") {
+            val hidden = (key.inputType and InputType.TYPE_TEXT_VARIATION_PASSWORD) != 0
+            key.inputType = InputType.TYPE_CLASS_TEXT or
+                (if (hidden) InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD else InputType.TYPE_TEXT_VARIATION_PASSWORD)
+            key.setSelection(key.text.length)
+        }
+        val test = smallButton("Tes koneksi") { onTest() }
+        row.addView(show)
+        row.addView(test)
+        parent.addView(row)
     }
 
     private fun multiline(hint: String, value: String, lines: Int, onChange: (String) -> Unit) {
@@ -304,7 +398,7 @@ class MainActivity : Activity() {
         e.minLines = lines
         e.gravity = Gravity.TOP or Gravity.START
         watch(e, onChange)
-        content.addView(e)
+        parent.addView(e)
     }
 
     private fun number(value: Int, onChange: (Int) -> Unit) {
@@ -317,7 +411,7 @@ class MainActivity : Activity() {
             val n = s.toIntOrNull()
             if (n != null) onChange(n)
         }
-        content.addView(e)
+        parent.addView(e)
     }
 
     private fun check(text: String, value: Boolean, onChange: (Boolean) -> Unit) {
@@ -329,7 +423,7 @@ class MainActivity : Activity() {
         val lp = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
         lp.topMargin = dp(8)
         c.layoutParams = lp
-        content.addView(c)
+        parent.addView(c)
     }
 
     private fun smallButton(text: String, onClick: () -> Unit): Button {
@@ -359,6 +453,6 @@ class MainActivity : Activity() {
 
             override fun onNothingSelected(parent: AdapterView<*>?) {}
         }
-        content.addView(sp)
+        this.parent.addView(sp)
     }
 }
