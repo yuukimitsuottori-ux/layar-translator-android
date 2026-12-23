@@ -52,7 +52,7 @@ class ScreenService : Service() {
         var running = false
     }
 
-    private class Cap(val b64: String, val thumb: ByteArray)
+    private class Cap(val b64: String, val thumb: ByteArray, val bmp: Bitmap?)
 
     private lateinit var prefs: Prefs
     private lateinit var wm: WindowManager
@@ -386,21 +386,25 @@ class ScreenService : Service() {
     }
 
     private fun process(src: Bitmap): Cap {
-        val longest = Math.max(src.width, src.height)
-        val scale: Float = if (longest > 1400) 1400f / longest
-        else if (longest < 640) Math.min(2f, 640f / longest)
-        else 1f
-        val img: Bitmap = if (scale != 1f) {
-            Bitmap.createScaledBitmap(
-                src,
-                Math.max(8, Math.round(src.width * scale)),
-                Math.max(8, Math.round(src.height * scale)),
-                true
-            )
-        } else src
-        val out = ByteArrayOutputStream()
-        img.compress(Bitmap.CompressFormat.JPEG, 90, out)
-        val b64 = Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)
+        val useVision = prefs.provider != "openai"
+        var b64 = ""
+        if (useVision) {
+            val longest = Math.max(src.width, src.height)
+            val scale: Float = if (longest > 1400) 1400f / longest
+            else if (longest < 640) Math.min(2f, 640f / longest)
+            else 1f
+            val img: Bitmap = if (scale != 1f) {
+                Bitmap.createScaledBitmap(
+                    src,
+                    Math.max(8, Math.round(src.width * scale)),
+                    Math.max(8, Math.round(src.height * scale)),
+                    true
+                )
+            } else src
+            val out = ByteArrayOutputStream()
+            img.compress(Bitmap.CompressFormat.JPEG, 90, out)
+            b64 = Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)
+        }
 
         val th = Bitmap.createScaledBitmap(src, THUMB_W, THUMB_H, true)
         val px = IntArray(THUMB_W * THUMB_H)
@@ -411,7 +415,7 @@ class ScreenService : Service() {
             val l = (((c shr 16) and 255) * 299 + ((c shr 8) and 255) * 587 + (c and 255) * 114) / 1000
             lum[i] = l.toByte()
         }
-        return Cap(b64, lum)
+        return Cap(b64, lum, if (useVision) null else src)
     }
 
     private fun needsHideOverlay(): Boolean {
@@ -817,7 +821,7 @@ class ScreenService : Service() {
         val t0 = SystemClock.elapsedRealtime()
         io.execute {
             val r: ApiResult = try {
-                Api.translate(prefs, cap.b64, hist)
+                Translator.run(prefs, cap.b64, cap.bmp, hist)
             } catch (e: Exception) {
                 ApiResult(false, null, "unknown", "Galat tak terduga: " + (e.message ?: ""))
             }
